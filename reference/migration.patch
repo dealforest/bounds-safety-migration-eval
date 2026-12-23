@@ -1,0 +1,612 @@
+--- a/jansson.h
++++ b/jansson.h
+@@ -11,6 +11,8 @@
+ #include <stdarg.h>
+ #include <stdio.h>
+ #include <stdlib.h> /* for size_t */
++#include <ptrcheck.h>
++__ptrcheck_abi_assume_single()
+ 
+ #include "jansson_config.h"
+ 
+@@ -401,9 +403,9 @@
+ 
+ /* custom memory allocation */
+ 
+-typedef void *(*json_malloc_t)(size_t);
+-typedef void *(*json_realloc_t)(void *, size_t);
+-typedef void (*json_free_t)(void *);
++typedef void *__sized_by_or_null(size) (*json_malloc_t)(size_t size);
++typedef void *__sized_by_or_null(size) (*json_realloc_t)(void *__unsafe_indexable ptr, size_t size);
++typedef void (*json_free_t)(void *__unsafe_indexable ptr);
+ 
+ void json_set_alloc_funcs(json_malloc_t malloc_fn, json_free_t free_fn);
+ void json_get_alloc_funcs(json_malloc_t *malloc_fn, json_free_t *free_fn);
+--- a/jansson_private.h
++++ b/jansson_private.h
+@@ -15,6 +15,8 @@
+ #endif
+ #include "strbuffer.h"
+ #include <stddef.h>
++#include <ptrcheck.h>
++__ptrcheck_abi_assume_single()
+ 
+ #define container_of(ptr_, type_, member_)                                               \
+     ((type_ *)((char *)ptr_ - offsetof(type_, member_)))
+@@ -82,14 +84,14 @@
+ /* Locale independent string<->double conversions */
+ /* -1: overflow; -2: out of memory */
+ int jsonp_strtod(strbuffer_t *strbuffer, double *out);
+-int jsonp_dtostr(char *buffer, size_t size, double value, int prec);
++int jsonp_dtostr(char *__counted_by(size) buffer, size_t size, double value, int prec);
+ 
+ /* Wrappers for custom memory functions */
+-void *jsonp_malloc(size_t size) JANSSON_ATTRS((warn_unused_result));
+-void *jsonp_realloc(void *ptr, size_t originalSize, size_t newSize)
++void *__sized_by_or_null(size) jsonp_malloc(size_t size) JANSSON_ATTRS((warn_unused_result));
++void *__sized_by_or_null(newSize) jsonp_realloc(void *__sized_by_or_null(originalSize) ptr, size_t originalSize, size_t newSize)
+     JANSSON_ATTRS((warn_unused_result));
+-void jsonp_free(void *ptr);
+-char *jsonp_strndup(const char *str, size_t len) JANSSON_ATTRS((warn_unused_result));
++void jsonp_free(void *__unsafe_indexable ptr);
++char *__null_terminated jsonp_strndup(const char *__counted_by_or_null(len) str, size_t len) JANSSON_ATTRS((warn_unused_result));
+ 
+ /* Circular reference check*/
+ /* Space for "0x", double the sizeof a pointer for the hex and a terminator. */
+--- a/strbuffer.h
++++ b/strbuffer.h
+@@ -10,9 +10,11 @@
+ 
+ #include "jansson.h"
+ #include <stdlib.h>
++#include <ptrcheck.h>
++__ptrcheck_abi_assume_single()
+ 
+ typedef struct {
+-    char *value;
++    char *__counted_by_or_null(size) value;
+     size_t length; /* bytes used */
+     size_t size;   /* bytes allocated */
+ } strbuffer_t;
+@@ -25,10 +27,10 @@
+ const char *strbuffer_value(const strbuffer_t *strbuff);
+ 
+ /* Steal the value and close the strbuffer */
+-char *strbuffer_steal_value(strbuffer_t *strbuff);
++char *__null_terminated strbuffer_steal_value(strbuffer_t *strbuff);
+ 
+ int strbuffer_append_byte(strbuffer_t *strbuff, char byte);
+-int strbuffer_append_bytes(strbuffer_t *strbuff, const char *data, size_t size);
++int strbuffer_append_bytes(strbuffer_t *strbuff, const char *__counted_by_or_null(size) data, size_t size);
+ 
+ char strbuffer_pop(strbuffer_t *strbuff);
+ 
+--- a/strbuffer.c
++++ b/strbuffer.c
+@@ -19,12 +19,18 @@
+ #define STRBUFFER_SIZE_MAX ((size_t)(-1))
+ 
+ int strbuffer_init(strbuffer_t *strbuff) {
++    char *value;
++
++    strbuff->length = 0;
++    value = jsonp_malloc(STRBUFFER_MIN_SIZE);
++    if (!value) {
++        strbuff->size = 0;
++        strbuff->value = NULL;
++        return -1;
++    }
++
+     strbuff->size = STRBUFFER_MIN_SIZE;
+-    strbuff->length = 0;
+-
+-    strbuff->value = jsonp_malloc(strbuff->size);
+-    if (!strbuff->value)
+-        return -1;
++    strbuff->value = value;
+ 
+     /* initialize to empty */
+     strbuff->value[0] = '\0';
+@@ -45,19 +51,29 @@
+     strbuff->value[0] = '\0';
+ }
+ 
+-const char *strbuffer_value(const strbuffer_t *strbuff) { return strbuff->value; }
++const char *strbuffer_value(const strbuffer_t *strbuff) {
++    if (!strbuff->value)
++        return NULL;
++    return __unsafe_null_terminated_from_indexable(
++        strbuff->value, &strbuff->value[strbuff->length]);
++}
+ 
+-char *strbuffer_steal_value(strbuffer_t *strbuff) {
++char *__null_terminated strbuffer_steal_value(strbuffer_t *strbuff) {
+     char *result = strbuff->value;
++    size_t len = strbuff->length;
++
++    strbuff->size = strbuff->size;
+     strbuff->value = NULL;
+-    return result;
++    if (!result)
++        return NULL;
++    return __unsafe_null_terminated_from_indexable(result, &result[len]);
+ }
+ 
+ int strbuffer_append_byte(strbuffer_t *strbuff, char byte) {
+     return strbuffer_append_bytes(strbuff, &byte, 1);
+ }
+ 
+-int strbuffer_append_bytes(strbuffer_t *strbuff, const char *data, size_t size) {
++int strbuffer_append_bytes(strbuffer_t *strbuff, const char *__counted_by_or_null(size) data, size_t size) {
+     if (size >= strbuff->size - strbuff->length) {
+         size_t new_size;
+         char *new_value;
+@@ -74,11 +90,12 @@
+         if (!new_value)
+             return -1;
+ 
++        strbuff->size = new_size;
+         strbuff->value = new_value;
+-        strbuff->size = new_size;
+     }
+ 
+-    memcpy(strbuff->value + strbuff->length, data, size);
++    if (size > 0)
++        memcpy(strbuff->value + strbuff->length, data, size);
+     strbuff->length += size;
+     strbuff->value[strbuff->length] = '\0';
+ 
+--- a/utf.h
++++ b/utf.h
+@@ -13,16 +13,20 @@
+ #endif
+ 
+ #include <stddef.h>
++#include <ptrcheck.h>
++__ptrcheck_abi_assume_single()
+ #ifdef HAVE_STDINT_H
+ #include <stdint.h>
+ #endif
+ 
+-int utf8_encode(int32_t codepoint, char *buffer, size_t *size);
++int utf8_encode(int32_t codepoint, char *__counted_by(4) buffer, size_t *size);
+ 
+ size_t utf8_check_first(char byte);
+-size_t utf8_check_full(const char *buffer, size_t size, int32_t *codepoint);
+-const char *utf8_iterate(const char *buffer, size_t size, int32_t *codepoint);
++size_t utf8_check_full(const char *__counted_by(size) buffer, size_t size, int32_t *codepoint);
++__ptrcheck_unavailable_r(utf8_iterate_safe)
++const char *__unsafe_indexable utf8_iterate(const char *__counted_by_or_null(size) buffer, size_t size, int32_t *codepoint);
++const char *__counted_by_or_null(*remaining) utf8_iterate_safe(const char *__counted_by_or_null(size) buffer, size_t size, int32_t *codepoint, size_t *remaining);
+ 
+-int utf8_check_string(const char *string, size_t length);
++int utf8_check_string(const char *__counted_by_or_null(length) string, size_t length);
+ 
+ #endif
+--- a/utf.c
++++ b/utf.c
+@@ -8,7 +8,7 @@
+ #include "utf.h"
+ #include <string.h>
+ 
+-int utf8_encode(int32_t codepoint, char *buffer, size_t *size) {
++int utf8_encode(int32_t codepoint, char *__counted_by(4) buffer, size_t *size) {
+     if (codepoint < 0)
+         return -1;
+     else if (codepoint < 0x80) {
+@@ -66,19 +66,22 @@
+     }
+ }
+ 
+-size_t utf8_check_full(const char *buffer, size_t size, int32_t *codepoint) {
++size_t utf8_check_full(const char *__counted_by(size) buffer, size_t size, int32_t *codepoint) {
+     size_t i;
+     int32_t value = 0;
+-    unsigned char u = (unsigned char)buffer[0];
++    unsigned char u;
+ 
++    if (size < 2 || size > 4)
++        return 0;
++
++    u = (unsigned char)buffer[0];
+     if (size == 2) {
+         value = u & 0x1F;
+     } else if (size == 3) {
+         value = u & 0xF;
+-    } else if (size == 4) {
++    } else {
+         value = u & 0x7;
+-    } else
+-        return 0;
++    }
+ 
+     for (i = 1; i < size; i++) {
+         u = (unsigned char)buffer[i];
+@@ -113,31 +116,47 @@
+     return 1;
+ }
+ 
+-const char *utf8_iterate(const char *buffer, size_t bufsize, int32_t *codepoint) {
++const char *__counted_by_or_null(*remaining)
++utf8_iterate_safe(const char *__counted_by_or_null(bufsize) buffer, size_t bufsize,
++                  int32_t *codepoint, size_t *remaining) {
+     size_t count;
+     int32_t value;
+ 
+-    if (!bufsize)
++    if (!bufsize) {
++        *remaining = 0;
+         return buffer;
++    }
+ 
+     count = utf8_check_first(buffer[0]);
+-    if (count <= 0)
++    if (count <= 0) {
++        *remaining = 0;
+         return NULL;
++    }
+ 
+     if (count == 1)
+         value = (unsigned char)buffer[0];
+     else {
+-        if (count > bufsize || !utf8_check_full(buffer, count, &value))
++        if (count > bufsize || !utf8_check_full(buffer, count, &value)) {
++            *remaining = 0;
+             return NULL;
++        }
+     }
+ 
+     if (codepoint)
+         *codepoint = value;
+ 
++    *remaining = bufsize - count;
+     return buffer + count;
+ }
+ 
+-int utf8_check_string(const char *string, size_t length) {
++const char *__unsafe_indexable
++utf8_iterate(const char *__counted_by_or_null(bufsize) buffer, size_t bufsize,
++             int32_t *codepoint) {
++    size_t remaining = 0;
++    return utf8_iterate_safe(buffer, bufsize, codepoint, &remaining);
++}
++
++int utf8_check_string(const char *__counted_by_or_null(length) string, size_t length) {
+     size_t i;
+ 
+     for (i = 0; i < length; i++) {
+--- a/memory.c
++++ b/memory.c
+@@ -22,21 +22,21 @@
+ static json_realloc_t do_realloc = realloc;
+ static json_free_t do_free = free;
+ 
+-void *jsonp_malloc(size_t size) {
++void *__sized_by_or_null(size) jsonp_malloc(size_t size) {
+     if (!size)
+         return NULL;
+ 
+     return (*do_malloc)(size);
+ }
+ 
+-void jsonp_free(void *ptr) {
++void jsonp_free(void *__unsafe_indexable ptr) {
+     if (!ptr)
+         return;
+ 
+     (*do_free)(ptr);
+ }
+ 
+-void *jsonp_realloc(void *ptr, size_t originalSize, size_t newSize) {
++void *__sized_by_or_null(newSize) jsonp_realloc(void *__sized_by_or_null(originalSize) ptr, size_t originalSize, size_t newSize) {
+     void *newMemory;
+ 
+     if (do_realloc)
+@@ -52,7 +52,9 @@
+         newMemory = (*do_malloc)(newSize);
+ 
+         if ((newMemory != NULL) && (ptr != NULL)) {
+-            memcpy(newMemory, ptr, (originalSize < newSize) ? originalSize : newSize);
++            size_t copySize = (originalSize < newSize) ? originalSize : newSize;
++            if (copySize > 0)
++                memcpy(newMemory, ptr, copySize);
+ 
+             (*do_free)(ptr);
+         }
+@@ -61,16 +63,17 @@
+     }
+ }
+ 
+-char *jsonp_strndup(const char *str, size_t len) {
++char *__null_terminated jsonp_strndup(const char *__counted_by_or_null(len) str, size_t len) {
+     char *new_str;
+ 
+     new_str = jsonp_malloc(len + 1);
+     if (!new_str)
+         return NULL;
+ 
+-    memcpy(new_str, str, len);
++    if (len > 0)
++        memcpy(new_str, str, len);
+     new_str[len] = '\0';
+-    return new_str;
++    return __unsafe_null_terminated_from_indexable(new_str, &new_str[len]);
+ }
+ 
+ void json_set_alloc_funcs(json_malloc_t malloc_fn, json_free_t free_fn) {
+--- a/strconv.c
++++ b/strconv.c
+@@ -12,32 +12,16 @@
+ #include <jansson_private_config.h>
+ #endif
+ 
+-/*
+-  - If setlocale() is called by another thread between the call to
+-    get_decimal_point() and the call to sprintf() or strtod(), the
+-    result may be wrong. setlocale() is not thread-safe and should
+-    not be used this way. Multi-threaded programs should use
+-    uselocale() instead.
+-*/
+-
+-/* Copy the current locale's decimal point to point and return its length.
+-   The decimal point is a single character, but it can be longer than one
+-   byte. For example, ps_AF.UTF-8 uses U+066B, which is 2 bytes in UTF-8.
+-   point must have room for POINT_MAX bytes, including the terminating NUL. */
+ #define POINT_MAX (MB_LEN_MAX + 1)
+-static size_t get_decimal_point(char *point) {
++static size_t get_decimal_point(char *__counted_by(POINT_MAX) point) {
+     char buf[POINT_MAX + 2];
+     size_t len;
+ 
+-    /* Using strlen() instead of snprintf()'s return value is intentional:
+-       GCC at -O2 computes the return value at compile time and assumes
+-       that the decimal point is one byte. */
+     snprintf(buf, sizeof(buf), "%#.0f", 1.0); /* "1." */
+-    len = strlen(buf);
++    len = strnlen(buf, sizeof(buf));
+     if (len < 2 || len > POINT_MAX) {
+-        /* A character is at most MB_LEN_MAX bytes, so we only get here if
+-           snprintf() is broken. */
+-        strcpy(point, ".");
++        point[0] = '.';
++        point[1] = '\0';
+         return 1;
+     }
+     memcpy(point, buf + 1, len);
+@@ -48,7 +32,8 @@
+ static int to_locale(strbuffer_t *strbuffer) {
+     char point[POINT_MAX];
+     size_t point_len, tail;
+-    char *pos;
++    char *pos = NULL;
++    size_t i;
+ 
+     point_len = get_decimal_point(point);
+     if (point_len == 1 && point[0] == '.') {
+@@ -56,7 +41,12 @@
+         return 0;
+     }
+ 
+-    pos = strchr(strbuffer->value, '.');
++    for (i = 0; i < strbuffer->length; i++) {
++        if (strbuffer->value[i] == '.') {
++            pos = strbuffer->value + i;
++            break;
++        }
++    }
+     if (!pos)
+         return 0;
+ 
+@@ -75,13 +65,15 @@
+ 
+ int jsonp_strtod(strbuffer_t *strbuffer, double *out) {
+     double value;
+-    char *end;
++    char *__null_terminated end;
++    const char *__null_terminated str;
+ 
+     if (to_locale(strbuffer))
+         return -2;
+ 
+     errno = 0;
+-    value = strtod(strbuffer->value, &end);
++    str = strbuffer_value(strbuffer);
++    value = strtod(str, &end);
+     assert(end == strbuffer->value + strbuffer->length);
+ 
+     if ((value == HUGE_VAL || value == -HUGE_VAL) && errno == ERANGE) {
+@@ -93,135 +85,39 @@
+     return 0;
+ }
+ 
+-#if DTOA_ENABLED
+-/* see dtoa.c */
+-char *dtoa_r(double dd, int mode, int ndigits, int *decpt, int *sign, char **rve,
+-             char *buf, size_t blen);
+-
+-int jsonp_dtostr(char *buffer, size_t size, double value, int precision) {
+-    /* adapted from `format_float_short()` in
+-     * https://github.com/python/cpython/blob/2cf18a44303b6d84faa8ecffaecc427b53ae121e/Python/pystrtod.c#L969
+-     */
+-    char digits[25];
+-    char *digits_end;
+-    int mode = precision == 0 ? 0 : 2;
+-    int decpt, sign, exp_len, exp = 0, use_exp = 0;
+-    int digits_len, vdigits_start, vdigits_end;
+-    char *p;
+-
+-    if (dtoa_r(value, mode, precision, &decpt, &sign, &digits_end, digits, 25) == NULL) {
+-        // digits is too short => should not happen
+-        return -1;
+-    }
+-
+-    digits_len = digits_end - digits;
+-    if (decpt <= -4 || decpt > 16) {
+-        use_exp = 1;
+-        exp = decpt - 1;
+-        decpt = 1;
+-    }
+-
+-    vdigits_start = decpt <= 0 ? decpt - 1 : 0;
+-    vdigits_end = digits_len;
+-    if (!use_exp) {
+-        /* decpt + 1 to add ".0" if value is an integer */
+-        vdigits_end = vdigits_end > decpt ? vdigits_end : decpt + 1;
+-    } else {
+-        vdigits_end = vdigits_end > decpt ? vdigits_end : decpt;
+-    }
+-
+-    if (
+-        /* sign, decimal point and trailing 0 byte */
+-        (size_t)(3 +
+-
+-                 /* total digit count (including zero padding on both sides) */
+-                 (vdigits_end - vdigits_start) +
+-
+-                 /* exponent "e+100", max 3 numerical digits */
+-                 (use_exp ? 5 : 0)) > size) {
+-        /* buffer is too short */
+-        return -1;
+-    }
+-
+-    p = buffer;
+-    if (sign == 1) {
+-        *p++ = '-';
+-    }
+-
+-    /* note that exactly one of the three 'if' conditions is true,
+-      so we include exactly one decimal point */
+-    /* Zero padding on left of digit string */
+-    if (decpt <= 0) {
+-        memset(p, '0', decpt - vdigits_start);
+-        p += decpt - vdigits_start;
+-        *p++ = '.';
+-        memset(p, '0', 0 - decpt);
+-        p += 0 - decpt;
+-    } else {
+-        memset(p, '0', 0 - vdigits_start);
+-        p += 0 - vdigits_start;
+-    }
+-
+-    /* Digits, with included decimal point */
+-    if (0 < decpt && decpt <= digits_len) {
+-        strncpy(p, digits, decpt - 0);
+-        p += decpt - 0;
+-        *p++ = '.';
+-        strncpy(p, digits + decpt, digits_len - decpt);
+-        p += digits_len - decpt;
+-    } else {
+-        strncpy(p, digits, digits_len);
+-        p += digits_len;
+-    }
+-
+-    /* And zeros on the right */
+-    if (digits_len < decpt) {
+-        memset(p, '0', decpt - digits_len);
+-        p += decpt - digits_len;
+-        *p++ = '.';
+-        memset(p, '0', vdigits_end - decpt);
+-        p += vdigits_end - decpt;
+-    } else {
+-        memset(p, '0', vdigits_end - digits_len);
+-        p += vdigits_end - digits_len;
+-    }
+-
+-    if (p[-1] == '.')
+-        p--;
+-
+-    if (use_exp) {
+-        *p++ = 'e';
+-        exp_len = sprintf(p, "%d", exp);
+-        p += exp_len;
+-    }
+-    *p = '\0';
+-
+-    return (int)(p - buffer);
+-}
+-#else /* DTOA_ENABLED == 0 */
+ /* Returns the new length of buffer. */
+-static size_t from_locale(char *buffer, size_t length) {
++static size_t from_locale(char *__counted_by(length + 1) buf_param, size_t length) {
++    char *buffer = buf_param;
++    size_t new_len = length;
+     char point[POINT_MAX];
+     size_t point_len;
+-    char *pos;
++    char *pos = NULL;
++    size_t i;
+ 
+     point_len = get_decimal_point(point);
+     if (point_len == 1 && point[0] == '.') {
+         /* No conversion needed */
+-        return length;
++        return new_len;
+     }
+ 
+-    pos = strstr(buffer, point);
++    if (point_len > 0 && new_len >= point_len) {
++        for (i = 0; i <= new_len - point_len; i++) {
++            if (memcmp(buffer + i, point, point_len) == 0) {
++                pos = buffer + i;
++                break;
++            }
++        }
++    }
+     if (pos) {
+         *pos = '.';
+         memmove(pos + 1, pos + point_len,
+-                length - (size_t)(pos + point_len - buffer) + 1);
+-        length -= point_len - 1;
++                new_len - (size_t)(pos + point_len - buffer) + 1);
++        new_len -= point_len - 1;
+     }
+-    return length;
++    return new_len;
+ }
+ 
+-int jsonp_dtostr(char *buffer, size_t size, double value, int precision) {
++int jsonp_dtostr(char *__counted_by(size) buffer, size_t size, double value, int precision) {
+     int ret;
+     char *start, *end;
+     size_t length;
+@@ -241,7 +137,7 @@
+ 
+     /* Make sure there's a dot or 'e' in the output. Otherwise
+        a real is converted to an integer when decoding */
+-    if (strchr(buffer, '.') == NULL && strchr(buffer, 'e') == NULL) {
++    if (memchr(buffer, '.', length) == NULL && memchr(buffer, 'e', length) == NULL) {
+         if (length + 3 >= size) {
+             /* No space to append ".0" */
+             return -1;
+@@ -254,7 +150,7 @@
+ 
+     /* Remove leading '+' from positive exponent. Also remove leading
+        zeros from exponents (added by some printf() implementations) */
+-    start = strchr(buffer, 'e');
++    start = (char *)memchr(buffer, 'e', length);
+     if (start) {
+         start++;
+         end = start + 1;
+@@ -273,4 +169,3 @@
+ 
+     return (int)length;
+ }
+-#endif
+--- a/error.c
++++ b/error.c
+@@ -22,11 +22,13 @@
+ 
+     length = strlen(source);
+     if (length < JSON_ERROR_SOURCE_LENGTH)
+-        strncpy(error->source, source, length + 1);
++        strlcpy(error->source, source, JSON_ERROR_SOURCE_LENGTH);
+     else {
+         size_t extra = length - JSON_ERROR_SOURCE_LENGTH + 4;
++        const char *src_idx = __null_terminated_to_indexable(source);
+         memcpy(error->source, "...", 3);
+-        strncpy(error->source + 3, source + extra, length - extra + 1);
++        memcpy(error->source + 3, src_idx + extra, length - extra);
++        error->source[3 + (length - extra)] = '\0';
+     }
+ }
+ 
