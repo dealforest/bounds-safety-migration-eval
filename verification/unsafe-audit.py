@@ -114,6 +114,32 @@ def line_of(text: str, idx: int) -> int:
     return text.count("\n", 0, idx) + 1
 
 
+def extract_enclosing_declaration(code: str, idx: int) -> str:
+    """Extract normalized C declaration/header statement enclosing idx (from ;/}/# to ;/{)."""
+    start = idx
+    while start > 0:
+        prev = code[start - 1]
+        if prev in (";", "}", "{"):
+            break
+        if prev == "\n":
+            # Stop if the preceding line is a preprocessor directive
+            line_start = code.rfind("\n", 0, start - 1) + 1
+            if code[line_start:start - 1].lstrip().startswith("#"):
+                break
+        start -= 1
+
+    end = idx
+    n = len(code)
+    while end < n:
+        ch = code[end]
+        if ch in (";", "{"):
+            end += 1
+            break
+        end += 1
+
+    return re.sub(r"\s+", " ", code[start:end]).strip()
+
+
 def audit_directory(target_dir: str):
     violations = []
     allowlisted_hits = []
@@ -185,34 +211,45 @@ def audit_directory(target_dir: str):
                     "kind": "allowlisted_o1_terminator_conversion",
                 })
 
-        # __unsafe_indexable allowlist checks
+        # __unsafe_indexable allowlist checks (evaluated over full C declaration)
         for m in re.finditer(r"\b__unsafe_indexable\b", code):
             ln = line_of(code, m.start())
             line_text = lines[ln - 1] if 0 < ln <= len(lines) else ""
-            prev_line = lines[ln - 2] if ln >= 2 else ""
-            ctx = prev_line + "\n" + line_text
+            decl = extract_enclosing_declaration(code, m.start())
+            unsafe_count = len(re.findall(r"\b__unsafe_indexable\b", decl))
 
             allowed = False
             reason = None
-            if fname == "jansson.h" and re.search(r"\btypedef\b.*\b(?:json_realloc_t|json_free_t)\b", line_text):
-                if re.search(r"void\s*\*\s*__unsafe_indexable", line_text):
+            if fname == "jansson.h" and unsafe_count == 1 and re.match(
+                r"^typedef\s+.*\b(?:json_realloc_t|json_free_t)\b.*;$", decl
+            ):
+                if re.search(r"void\s*\*\s*__unsafe_indexable\b", decl):
                     allowed = True
                     reason = "allocator_callback_void_ptr"
-            elif fname == "jansson_private.h" and re.search(r"void\s+jsonp_free\s*\(\s*void\s*\*\s*__unsafe_indexable", line_text):
+            elif fname == "jansson_private.h" and unsafe_count == 1 and re.match(
+                r"^void\s+jsonp_free\s*\(\s*void\s*\*\s*__unsafe_indexable\b[^;]*\)\s*;$",
+                decl,
+            ):
                 allowed = True
                 reason = "jsonp_free_void_ptr"
-            elif fname == "memory.c" and re.search(r"void\s+jsonp_free\s*\(\s*void\s*\*\s*__unsafe_indexable", line_text):
+            elif fname == "memory.c" and unsafe_count == 1 and re.match(
+                r"^void\s+jsonp_free\s*\(\s*void\s*\*\s*__unsafe_indexable\b[^;{]*\)\s*\{$",
+                decl,
+            ):
                 allowed = True
                 reason = "jsonp_free_void_ptr"
-            elif fname == "utf.h" and "__ptrcheck_unavailable_r" in ctx and "utf8_iterate" in line_text:
+            elif fname == "utf.h" and unsafe_count == 1 and re.match(
+                r"^(?:__ptrcheck_unavailable_r\s*\(\s*utf8_iterate_safe\s*\)\s+)?const\s+char\s*\*\s*__unsafe_indexable\s+utf8_iterate\s*\([^;]*\)(?:\s*__ptrcheck_unavailable_r\s*\(\s*utf8_iterate_safe\s*\))?\s*;$",
+                decl,
+            ) and "__ptrcheck_unavailable_r" in decl:
                 allowed = True
                 reason = "legacy_shim_with_ptrcheck_unavailable_r"
-            elif fname == "utf.c" and re.search(r"const\s+char\s*\*\s*__unsafe_indexable\b", line_text):
-                # Must correspond to utf8_iterate legacy shim
-                next_line = lines[ln] if ln < len(lines) else ""
-                if "utf8_iterate" in (line_text + " " + next_line):
-                    allowed = True
-                    reason = "legacy_shim_utf8_iterate_impl"
+            elif fname == "utf.c" and unsafe_count == 1 and re.match(
+                r"^const\s+char\s*\*\s*__unsafe_indexable\s+utf8_iterate\s*\([^;{]*\)\s*\{$",
+                decl,
+            ):
+                allowed = True
+                reason = "legacy_shim_utf8_iterate_impl"
 
             if allowed:
                 allowlisted_hits.append({"file": fname, "line": ln, "kind": reason})

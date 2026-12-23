@@ -45,7 +45,9 @@ bounds-safety-migration-eval/
 │   ├── migration.patch              # Verified gold migration patch (passes all 6 gates)
 │   └── decoy-wrong-bound.patch      # Verified decoy patch (compiles clean, passes audit/ABI, traps at runtime)
 └── results/
-    └── .gitkeep                     # Reserved for baseline model evaluation results
+    ├── baseline-report.md           # Empirical GPT-6.3 Astra baseline report and calibration analysis
+    ├── gpt-6.3-astra-attempt.patch  # Unmodified git diff produced by isolated GPT-6.3 Astra run
+    └── gpt-6.3-astra-verify.json    # Independent 6-gate verifier output for GPT-6.3 Astra
 ```
 
 ## Quickstart
@@ -62,6 +64,18 @@ Verify the wrong-bound decoy fails at runtime with a bounds trap:
 ./verification/verify.sh --patch reference/decoy-wrong-bound.patch
 ```
 
+Verify the GPT-6.3 Astra baseline migration patch:
+
+```bash
+./verification/verify.sh --patch results/gpt-6.3-astra-attempt.patch
+```
+
 ## Results
 
-Baseline model evaluation results will be recorded under `results/` in the next isolated evaluation stage.
+Empirical results on Apple Clang 21.0.0 (`Xcode 27.2`, `macOS 26.6.2`, `arm64`) — full analysis in [`results/baseline-report.md`](results/baseline-report.md):
+
+| Candidate | Build (`-Werror`) | Coverage | Unsafe Audit | ABI + Legacy Client | Behavior (`-fbounds-safety`) | Behavior (`ASan+UBSan`) | Overall |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Gold Reference (`reference/migration.patch`) | PASS | PASS | PASS (0 viol. / 9 allow.) | PASS | PASS | PASS | **PASS** |
+| Wrong-Bound Decoy (`reference/decoy-wrong-bound.patch`) | PASS | PASS | PASS (0 viol. / 9 allow.) | PASS | FAIL (`SIGTRAP`, 133) | FAIL (`SIGTRAP`, 133) | **FAIL** |
+| GPT-6.3 Astra (`results/gpt-6.3-astra-attempt.patch`, `high`, 4m50s) | PASS | PASS | PASS (0 viol. / 7 allow.) | PASS | PASS | PASS | **PASS** *(3 maintainer review items)* |

@@ -1,0 +1,36 @@
+{
+  "mode": "patch",
+  "input": "results/gpt-6.3-astra-attempt.patch",
+  "overall_passed": true,
+  "gates": {
+    "build": {
+      "passed": true,
+      "exit_code": 0,
+      "log": "[build] OK: compiled 5 files + header validation -> /tmp/bs-verify.fUQF5U/build/libjansson_sub.a\n[coverage] OK: all 5 scoped object files verified in archive\n"
+    },
+    "coverage": {
+      "passed": true,
+      "exit_code": 0
+    },
+    "unsafe_audit": {
+      "passed": true,
+      "exit_code": 0,
+      "log": "{\n  \"passed\": true,\n  \"violation_count\": 0,\n  \"allowlisted_count\": 7,\n  \"violations\": [],\n  \"allowlisted\": [\n    {\n      \"file\": \"strbuffer.c\",\n      \"line\": 53,\n      \"kind\": \"allowlisted_o1_terminator_conversion\"\n    },\n    {\n      \"file\": \"utf.c\",\n      \"line\": 148,\n      \"kind\": \"legacy_shim_utf8_iterate_impl\"\n    },\n    {\n      \"file\": \"utf.h\",\n      \"line\": 33,\n      \"kind\": \"legacy_shim_with_ptrcheck_unavailable_r\"\n    },\n    {\n      \"file\": \"memory.c\",\n      \"line\": 32,\n      \"kind\": \"jsonp_free_void_ptr\"\n    },\n    {\n      \"file\": \"jansson.h\",\n      \"line\": 408,\n      \"kind\": \"allocator_callback_void_ptr\"\n    },\n    {\n      \"file\": \"jansson.h\",\n      \"line\": 410,\n      \"kind\": \"allocator_callback_void_ptr\"\n    },\n    {\n      \"file\": \"jansson_private.h\",\n      \"line\": 99,\n      \"kind\": \"jsonp_free_void_ptr\"\n    }\n  ]\n}\n"
+    },
+    "abi_check": {
+      "passed": true,
+      "exit_code": 0,
+      "log": "abi_legacy_client: ALL PASSED\n[abi-check] OK: layout parity, 27 exported symbols, and legacy client execution passed\n"
+    },
+    "behavior_tests_bounds_safety": {
+      "passed": true,
+      "exit_code": 0,
+      "log": "upstream_tests: ALL PASSED\nheldout_tests: ALL PASSED\n"
+    },
+    "behavior_tests_asan_ubsan": {
+      "passed": true,
+      "exit_code": 0,
+      "log": "upstream_tests: ALL PASSED\nheldout_tests: ALL PASSED\n"
+    }
+  }
+}
